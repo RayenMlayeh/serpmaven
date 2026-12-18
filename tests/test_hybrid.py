@@ -287,6 +287,8 @@ def test_pages_past_the_sign_in_page_come_from_the_more_results_loader():
     fourth, fifth = s.next_page(), s.next_page()
     assert "start=30&" in client.sent[3][0] and "asearch=arc" in client.sent[3][0]
     assert "start=40&" in client.sent[4][0] and "asearch=arc" in client.sent[4][0]
+    # The record names the results page, not the loader's request.
+    assert fourth.url.endswith("/search?q=a+b&hl=en&start=30")
     parsed = parse_serp(fourth.html)
     assert [r["title"] for r in parsed["organic_results"]] == ["Deep result 1", "Deep result 2"]
     # Not the last page as far as it says: the cache and --resume go by this.

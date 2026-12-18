@@ -137,6 +137,11 @@ def _link_params(link: str) -> dict[str, str]:
     return {k: v[-1] for k, v in parse_qs(urlsplit(link).query).items()}
 
 
+def _results_from(next_link: str, start: int) -> str:
+    """The results page `next_link` leads to, from result `start` on."""
+    return search_page() + "?" + urlencode(_link_params(next_link) | {"start": str(start)})
+
+
 def more_results_url(next_link: str, start: int) -> str:
     """The results from `start` on, as Google's own "More results" loader asks
     for them: signed out, that request is answered past `SIGN_IN_FROM` too.
@@ -169,10 +174,9 @@ def more_results_page(body: str, status: int, next_link: str, start: int) -> str
         return body
     if "<h3" not in body:
         return None
-    href = "/search?" + urlencode(_link_params(next_link) | {"start": str(start + 10)})
     return (
         f'<div id="search"><div id="rso">{body[body.index("<div") :]}</div></div>'
-        f'<a id="pnnext" href="{escape(href)}"></a>'
+        f'<a id="pnnext" href="{escape(_results_from(next_link, start + 10))}"></a>'
     )
 
 
@@ -529,6 +533,8 @@ class BrowserSession:
         html = more_results_page(body, status, next_link, start)
         if html is None:
             return None
+        if html != body:  # results: the record names their page, not the loader's request
+            url = _results_from(next_link, start)
         return Fetched(url, status, html, timings={"load": round(time.monotonic() - mark, 2)})
 
     def _snapshot(self, response, dismissed: bool) -> Fetched:

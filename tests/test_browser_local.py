@@ -61,6 +61,7 @@ def test_pages_past_the_sign_in_page_are_loaded_into_the_third(local_google):
         for start in (30, 40):
             page = session.next_page()
             assert f"start={start}" in page.url and "q=swim+lessons" in page.url
+            assert "asearch" not in page.url
             assert "Deep result 1" in page.html
             assert classify("https://www.google.com/search", page.html).served
         assert session.next_page() is None
