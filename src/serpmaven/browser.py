@@ -19,7 +19,7 @@ import string
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 HOME_URL = "https://www.google.com/?hl=en"
 
@@ -125,6 +125,42 @@ def results_url(
         # A uule keeps its "+" and base64 as browsers send it.
         url += f"&{name}={quote(value, safe='+/=:,')}"
     return url
+
+
+#: From this offset on (page 4) Google answers a signed-out results URL with a
+#: "Sign in to continue" page instead of results.
+SIGN_IN_FROM = 30
+
+
+def more_results_url(next_link: str, start: int) -> str:
+    """The results from `start` on, as Google's own "More results" loader asks
+    for them: signed out, that request is answered past `SIGN_IN_FROM` too.
+    `next_link` is the "Next" link of an earlier page of the same query; it
+    carries the query, the locale, any filters and `ei`, the page's id."""
+    params = {k: v[-1] for k, v in parse_qs(urlsplit(next_link).query).items()}
+    if params.get("udm") == "14":  # the loader answers the Web filter with a 403
+        del params["udm"]
+    arc = f"srp_{params.get('ei', '')}_1{start}"
+    params |= {
+        "start": str(start),
+        "asearch": "arc",
+        "cs": "1",
+        "yv": "3",
+        "async": f"arc_id:{arc},ffilt:all,ve_name:MoreResultsContainer,use_ac:false,"
+        f"inf:1,_id:arc-{arc},_pms:s,_fmt:pc",
+    }
+    return search_page() + "?" + urlencode(params)
+
+
+def more_results_page(body: str) -> str:
+    """The loader's answer as a results page `classify` and `parse_serp` read.
+    Empty when Google has no further results; any other answer, such as a
+    captcha, is returned as it came."""
+    if not body.startswith(")]}'") or "<div" not in body:
+        return body
+    if "<h3" not in body:
+        return ""
+    return f'<div id="search"><div id="rso">{body[body.index("<div") :]}</div></div>'
 
 
 _UULE_KEY = string.ascii_uppercase + string.ascii_lowercase + string.digits + "-_"
@@ -257,9 +293,18 @@ class BrowserSession:
         #: across a restart.
         self._cookies = [dict(c) for c in cookies]
         self.page = None
+        #: Offset of the last results loaded past `SIGN_IN_FROM`; the browser
+        #: itself stays on the page before them.
+        self._more_start = 0
         #: A file to record Chromium's NetLog into from the next launch; the
         #: hybrid reads its request headers from one.
         self.netlog: str | None = None
+
+    @property
+    def signed_out(self) -> bool:
+        """Whether Google's sign-in page applies: a kept profile is the user's
+        own, signed in to Google."""
+        return not self._keep_profile
 
     @property
     def hl(self) -> str:
@@ -369,6 +414,7 @@ class BrowserSession:
     ) -> Fetched:
         """Open the results page for `query` from result `start` on."""
         url = results_url(query, hl or self._hl, gl or self._gl, start, self._params)
+        self._more_start = 0
         mark = time.monotonic()
         response = self._goto_results(url)
         # A fresh exit can be shown the consent wall instead of results; clear
@@ -435,10 +481,16 @@ class BrowserSession:
         self.page.goto("about:blank")
 
     def next_page(self) -> Fetched | None:
-        """Click "Next" on the current results page, if there is one."""
+        """Click "Next" on the current results page, if there is one. Where
+        Google would ask to sign in, load the results into the page instead."""
+        if self._more_start:
+            return self.more_results(self._more_start + 10)
         link = self.page.query_selector("a#pnnext")
         if link is None or not link.is_visible():
             return None
+        start = parse_qs(urlsplit(link.get_attribute("href") or "").query).get("start", ["0"])[0]
+        if self.signed_out and start.isdigit() and int(start) >= SIGN_IN_FROM:
+            return self.more_results(int(start))
         mark = time.monotonic()
         with self.page.expect_navigation(
             wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS
@@ -447,6 +499,23 @@ class BrowserSession:
         load = round(time.monotonic() - mark, 2)
         fetched = self._snapshot(nav.value, False)
         return replace(fetched, timings={"load": load, **fetched.timings})
+
+    def more_results(self, start: int) -> Fetched | None:
+        """The results from `start` on, asked for by the open results page."""
+        link = self.page.query_selector("a#pnnext")
+        if link is None:
+            return None
+        url = more_results_url(link.get_attribute("href") or "", start)
+        mark = time.monotonic()
+        status, url, body = self.page.evaluate(
+            "url => fetch(url).then(async r => [r.status, r.url, await r.text()])",
+            url,
+        )
+        self._more_start = start
+        html = more_results_page(body)
+        if not html:
+            return None
+        return Fetched(url, status, html, timings={"load": round(time.monotonic() - mark, 2)})
 
     def _snapshot(self, response, dismissed: bool) -> Fetched:
         # Google builds results in the browser; reading at domcontentloaded

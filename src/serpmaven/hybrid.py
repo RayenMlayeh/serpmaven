@@ -33,7 +33,14 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from .browser import Fetched, results_url, search_page
+from .browser import (
+    SIGN_IN_FROM,
+    Fetched,
+    more_results_page,
+    more_results_url,
+    results_url,
+    search_page,
+)
 from .classify import classify
 from .parse import parse_serp
 
@@ -389,6 +396,7 @@ class HybridSession:
         self._off = False
         #: (query, page number, html) of the last page that came over HTTP,
         #: so "next page" can follow it there, and the hl and gl it was asked with.
+        #: Past `SIGN_IN_FROM` the html stays that of the last page with a "Next" link.
         self._last: tuple[str, int, str] | None = None
         self._locale: dict[str, str | None] = {}
         self._last_source: str | None = None
@@ -527,6 +535,8 @@ class HybridSession:
             query, page, html = self._last
             if 'id="pnnext"' not in html:
                 return None  # Google has no further page
+            if page * 10 >= SIGN_IN_FROM and getattr(self.inner, "signed_out", True):
+                return self._more_results(query, page + 1, html)
             fetched = self._fetch(query, page + 1) if self._usable() else None
             if fetched is not None:
                 return fetched
@@ -534,6 +544,26 @@ class HybridSession:
                 lambda: self.inner.open_results(query, page * 10, **self._locale), query, page + 1
             )
         return self._browser(self.inner.next_page, None)
+
+    def _more_results(self, query: str, page: int, html: str) -> Fetched | None:
+        """A page past Google's sign-in page, over HTTP or else in the browser.
+        `html` is the last results page with a "Next" link."""
+        start = (page - 1) * 10
+        if self._usable():
+            url = more_results_url(parse_serp(html)["pagination"]["next"], start)
+            fetched = self._fetch(query, page, url)
+            if fetched is not None:
+                self._last = (query, page, html)
+                return fetched if fetched.html else None
+
+        def in_browser() -> Fetched | None:
+            # The browser is on another query's page: open this one's first.
+            opened = self.inner.open_results(query, SIGN_IN_FROM - 10, **self._locale)
+            if not classify(opened.url, opened.html, opened.status).served:
+                return opened
+            return self.inner.more_results(start)
+
+        return self._browser(in_browser, query, page)
 
     def google_cookie_records(self) -> tuple[dict, ...]:
         """The Google cookies as they stand after the HTTP side's pages too:
@@ -567,9 +597,11 @@ class HybridSession:
             self._opened_served = True
         return fetched
 
-    def _fetch(self, query: str, page: int) -> Fetched | None:
-        """One results page over HTTP, or None when the browser has to take it."""
-        url = results_url(
+    def _fetch(self, query: str, page: int, more_url: str | None = None) -> Fetched | None:
+        """One results page over HTTP, or None when the browser has to take it.
+        `more_url` asks Google's "More results" loader for it; its page has no
+        html when Google has no further results."""
+        url = more_url or results_url(
             query,
             self._locale.get("hl") or self.inner.hl,
             self._locale.get("gl") or self.inner.gl,
@@ -591,14 +623,12 @@ class HybridSession:
             self._end_series("error", type(exc).__name__)
             return None
         load = round(time.monotonic() - mark, 2)
-        if self._headers.claim_http_names():
-            try:
-                names = header_names(_header_pairs(response.headers))
-            except Exception as exc:
-                self._emit({"event": "hybrid_headers_failed", "error": type(exc).__name__})
-            else:
-                self._emit(response_headers_event("http", names))
+        self._report_names(response)
         self._cookie = fold_cookies(self._cookie, set_cookie_headers(response), self._deleted)
+        if more_url:
+            html = more_results_page(html)
+            if not html:
+                return Fetched(str(response.url), response.status_code, "")
         verdict = classify(response.url, html, response.status_code)
         if not verdict.served:
             self._end_series("check" if verdict.kind == "no_js" else verdict.kind)
@@ -623,6 +653,17 @@ class HybridSession:
             html=html,
             timings={"http": load},
         )
+
+    def _report_names(self, response: Any) -> None:
+        """Emit the header names of the run's first page over HTTP."""
+        if not self._headers.claim_http_names():
+            return
+        try:
+            names = header_names(_header_pairs(response.headers))
+        except Exception as exc:
+            self._emit({"event": "hybrid_headers_failed", "error": type(exc).__name__})
+        else:
+            self._emit(response_headers_event("http", names))
 
     def _client(self):
         if self._http is None:
