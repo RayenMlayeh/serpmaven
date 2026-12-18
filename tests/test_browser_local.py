@@ -71,6 +71,20 @@ def test_pages_past_the_sign_in_page_are_loaded_into_the_third(local_google):
         session.close()
 
 
+def test_a_stalled_loader_is_given_up(local_google, monkeypatch):
+    try:
+        session = browser.BrowserSession(None, headless=True).__enter__()
+    except Exception as exc:  # browser binary missing on this machine
+        pytest.skip(f"no Patchright browser: {exc}")
+    try:
+        session.open_results("stalled", 20)
+        monkeypatch.setattr(browser, "NAV_TIMEOUT_MS", 200)
+        with pytest.raises(Exception, match="[Tt]imed? ?out"):
+            session.next_page()
+    finally:
+        session.close()
+
+
 def test_blank_leaves_the_results_page_and_the_next_search_still_works(local_google):
     try:
         session = browser.BrowserSession(None, headless=True).__enter__()

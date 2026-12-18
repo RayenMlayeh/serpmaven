@@ -19,6 +19,7 @@ import string
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
+from html import escape
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 HOME_URL = "https://www.google.com/?hl=en"
@@ -132,12 +133,16 @@ def results_url(
 SIGN_IN_FROM = 30
 
 
+def _link_params(link: str) -> dict[str, str]:
+    return {k: v[-1] for k, v in parse_qs(urlsplit(link).query).items()}
+
+
 def more_results_url(next_link: str, start: int) -> str:
     """The results from `start` on, as Google's own "More results" loader asks
     for them: signed out, that request is answered past `SIGN_IN_FROM` too.
     `next_link` is the "Next" link of an earlier page of the same query; it
     carries the query, the locale, any filters and `ei`, the page's id."""
-    params = {k: v[-1] for k, v in parse_qs(urlsplit(next_link).query).items()}
+    params = _link_params(next_link)
     if params.get("udm") == "14":  # the loader answers the Web filter with a 403
         del params["udm"]
     arc = f"srp_{params.get('ei', '')}_1{start}"
@@ -152,15 +157,23 @@ def more_results_url(next_link: str, start: int) -> str:
     return search_page() + "?" + urlencode(params)
 
 
-def more_results_page(body: str) -> str:
-    """The loader's answer as a results page `classify` and `parse_serp` read.
-    Empty when Google has no further results; any other answer, such as a
-    captcha, is returned as it came."""
-    if not body.startswith(")]}'") or "<div" not in body:
+def more_results_page(body: str, status: int, next_link: str, start: int) -> str | None:
+    """The loader's answer as a results page `classify` and `parse_serp` read,
+    or None when Google has no further results. Any other answer, such as a
+    captcha or an empty refusal, is returned as it came.
+
+    The loader does not say whether more results follow, so a page of results
+    gets a "Next" link: without one the cache and `--resume` would take it for
+    the query's last page."""
+    if status != 200 or not body.startswith(")]}'") or "<div" not in body:
         return body
     if "<h3" not in body:
-        return ""
-    return f'<div id="search"><div id="rso">{body[body.index("<div") :]}</div></div>'
+        return None
+    href = "/search?" + urlencode(_link_params(next_link) | {"start": str(start + 10)})
+    return (
+        f'<div id="search"><div id="rso">{body[body.index("<div") :]}</div></div>'
+        f'<a id="pnnext" href="{escape(href)}"></a>'
+    )
 
 
 _UULE_KEY = string.ascii_uppercase + string.ascii_lowercase + string.digits + "-_"
@@ -488,7 +501,7 @@ class BrowserSession:
         link = self.page.query_selector("a#pnnext")
         if link is None or not link.is_visible():
             return None
-        start = parse_qs(urlsplit(link.get_attribute("href") or "").query).get("start", ["0"])[0]
+        start = _link_params(link.get_attribute("href") or "").get("start", "0")
         if self.signed_out and start.isdigit() and int(start) >= SIGN_IN_FROM:
             return self.more_results(int(start))
         mark = time.monotonic()
@@ -505,15 +518,16 @@ class BrowserSession:
         link = self.page.query_selector("a#pnnext")
         if link is None:
             return None
-        url = more_results_url(link.get_attribute("href") or "", start)
+        next_link = link.get_attribute("href") or ""
         mark = time.monotonic()
         status, url, body = self.page.evaluate(
-            "url => fetch(url).then(async r => [r.status, r.url, await r.text()])",
-            url,
+            "([url, ms]) => fetch(url, {signal: AbortSignal.timeout(ms)})"
+            ".then(async r => [r.status, r.url, await r.text()])",
+            [more_results_url(next_link, start), NAV_TIMEOUT_MS],
         )
         self._more_start = start
-        html = more_results_page(body)
-        if not html:
+        html = more_results_page(body, status, next_link, start)
+        if html is None:
             return None
         return Fetched(url, status, html, timings={"load": round(time.monotonic() - mark, 2)})
 

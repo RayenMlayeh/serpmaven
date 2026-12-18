@@ -1,6 +1,7 @@
 """A fake Google front page and results page, served from 127.0.0.1."""
 
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -49,6 +50,7 @@ class Handler(BaseHTTPRequestHandler):
             link = 'id="pnnext" href="/search?'
             body = body.replace(link + "q=swimming", link + urlencode({"q": query}))
             if "asearch" in params:  # two pages past the wall, then no more
+                time.sleep(3 if query == "stalled" else 0)
                 body = pages.MORE_RESULTS if start < 50 else pages.NO_MORE_RESULTS
             elif start >= 30:
                 body = pages.SIGN_IN_PAGE

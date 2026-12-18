@@ -550,8 +550,7 @@ class HybridSession:
         `html` is the last results page with a "Next" link."""
         start = (page - 1) * 10
         if self._usable():
-            url = more_results_url(parse_serp(html)["pagination"]["next"], start)
-            fetched = self._fetch(query, page, url)
+            fetched = self._fetch(query, page, parse_serp(html)["pagination"]["next"])
             if fetched is not None:
                 self._last = (query, page, html)
                 return fetched if fetched.html else None
@@ -597,17 +596,21 @@ class HybridSession:
             self._opened_served = True
         return fetched
 
-    def _fetch(self, query: str, page: int, more_url: str | None = None) -> Fetched | None:
+    def _fetch(self, query: str, page: int, next_link: str | None = None) -> Fetched | None:
         """One results page over HTTP, or None when the browser has to take it.
-        `more_url` asks Google's "More results" loader for it; its page has no
-        html when Google has no further results."""
-        url = more_url or results_url(
-            query,
-            self._locale.get("hl") or self.inner.hl,
-            self._locale.get("gl") or self.inner.gl,
-            (page - 1) * 10,
-            getattr(self.inner, "params", None),
-        )
+        With `next_link`, an earlier page's "Next", Google's "More results"
+        loader is asked for it; the answer has no html when no results are left."""
+        start = (page - 1) * 10
+        if next_link:
+            url = more_results_url(next_link, start)
+        else:
+            url = results_url(
+                query,
+                self._locale.get("hl") or self.inner.hl,
+                self._locale.get("gl") or self.inner.gl,
+                start,
+                getattr(self.inner, "params", None),
+            )
         if not self._cookie:
             self._cookie = self.inner.google_cookies()
         mark = time.monotonic()
@@ -625,9 +628,9 @@ class HybridSession:
         load = round(time.monotonic() - mark, 2)
         self._report_names(response)
         self._cookie = fold_cookies(self._cookie, set_cookie_headers(response), self._deleted)
-        if more_url:
-            html = more_results_page(html)
-            if not html:
+        if next_link:
+            html = more_results_page(html, response.status_code, next_link, start)
+            if html is None:
                 return Fetched(str(response.url), response.status_code, "")
         verdict = classify(response.url, html, response.status_code)
         if not verdict.served:
