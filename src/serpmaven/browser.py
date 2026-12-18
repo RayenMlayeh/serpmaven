@@ -137,9 +137,13 @@ def _link_params(link: str) -> dict[str, str]:
     return {k: v[-1] for k, v in parse_qs(urlsplit(link).query).items()}
 
 
-def _results_from(next_link: str, start: int) -> str:
-    """The results page `next_link` leads to, from result `start` on."""
-    return search_page() + "?" + urlencode(_link_params(next_link) | {"start": str(start)})
+def results_from(next_link: str, start: int) -> str:
+    """The results page `next_link` leads to, from result `start` on, without
+    the Web filter: the loader answers that one with a 403."""
+    params = _link_params(next_link) | {"start": str(start)}
+    if params.get("udm") == "14":
+        del params["udm"]
+    return search_page() + "?" + urlencode(params)
 
 
 def more_results_url(next_link: str, start: int) -> str:
@@ -147,19 +151,15 @@ def more_results_url(next_link: str, start: int) -> str:
     for them: signed out, that request is answered past `SIGN_IN_FROM` too.
     `next_link` is the "Next" link of an earlier page of the same query; it
     carries the query, the locale, any filters and `ei`, the page's id."""
-    params = _link_params(next_link)
-    if params.get("udm") == "14":  # the loader answers the Web filter with a 403
-        del params["udm"]
-    arc = f"srp_{params.get('ei', '')}_1{start}"
-    params |= {
-        "start": str(start),
+    arc = f"srp_{_link_params(next_link).get('ei', '')}_1{start}"
+    loader = {
         "asearch": "arc",
         "cs": "1",
         "yv": "3",
         "async": f"arc_id:{arc},ffilt:all,ve_name:MoreResultsContainer,use_ac:false,"
         f"inf:1,_id:arc-{arc},_pms:s,_fmt:pc",
     }
-    return search_page() + "?" + urlencode(params)
+    return results_from(next_link, start) + "&" + urlencode(loader)
 
 
 def more_results_page(body: str, status: int, next_link: str, start: int) -> str | None:
@@ -176,7 +176,7 @@ def more_results_page(body: str, status: int, next_link: str, start: int) -> str
         return None
     return (
         f'<div id="search"><div id="rso">{body[body.index("<div") :]}</div></div>'
-        f'<a id="pnnext" href="{escape(_results_from(next_link, start + 10))}"></a>'
+        f'<a id="pnnext" href="{escape(results_from(next_link, start + 10))}"></a>'
     )
 
 
@@ -534,7 +534,7 @@ class BrowserSession:
         if html is None:
             return None
         if html != body:  # results: the record names their page, not the loader's request
-            url = _results_from(next_link, start)
+            url = results_from(next_link, start)
         return Fetched(url, status, html, timings={"load": round(time.monotonic() - mark, 2)})
 
     def _snapshot(self, response, dismissed: bool) -> Fetched:

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pages
 
 from serpmaven import hybrid, quality
-from serpmaven.browser import Fetched, more_results_page, more_results_url
+from serpmaven.browser import Fetched, more_results_page, more_results_url, results_from
 from serpmaven.classify import classify
 from serpmaven.hybrid import Headers, HybridSession, LinkClient
 from serpmaven.parse import parse_serp
@@ -288,7 +288,7 @@ def test_pages_past_the_sign_in_page_come_from_the_more_results_loader():
     assert "start=30&" in client.sent[3][0] and "asearch=arc" in client.sent[3][0]
     assert "start=40&" in client.sent[4][0] and "asearch=arc" in client.sent[4][0]
     # The record names the results page, not the loader's request.
-    assert fourth.url.endswith("/search?q=a+b&hl=en&start=30")
+    assert "start=30" in fourth.url and "asearch" not in fourth.url
     parsed = parse_serp(fourth.html)
     assert [r["title"] for r in parsed["organic_results"]] == ["Deep result 1", "Deep result 2"]
     # Not the last page as far as it says: the cache and --resume go by this.
@@ -303,6 +303,8 @@ def test_the_loader_keeps_the_links_parameters_but_the_web_filter():
     kept = {"q": ["a b"], "hl": ["de"], "tbs": ["qdr:w"], "ei": ["ID"], "start": ["40"]}
     assert kept.items() <= sent.items() and "udm" not in sent
     assert sent["async"][0].startswith("arc_id:srp_ID_140,")
+    # Nor does the address in the record claim the filter.
+    assert "udm" not in parse_qs(urlsplit(results_from(link, 40)).query)
 
 
 def test_a_refused_loader_goes_to_the_browser_on_this_query():

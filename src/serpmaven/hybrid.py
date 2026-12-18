@@ -38,6 +38,7 @@ from .browser import (
     Fetched,
     more_results_page,
     more_results_url,
+    results_from,
     results_url,
     search_page,
 )
@@ -601,14 +602,16 @@ class HybridSession:
         With `next_link`, an earlier page's "Next", Google's "More results"
         loader is asked for it; the answer has no html when no results are left."""
         start = (page - 1) * 10
-        page_url = results_url(
-            query,
-            self._locale.get("hl") or self.inner.hl,
-            self._locale.get("gl") or self.inner.gl,
-            start,
-            getattr(self.inner, "params", None),
-        )
-        url = more_results_url(next_link, start) if next_link else page_url
+        if next_link:
+            url = more_results_url(next_link, start)
+        else:
+            url = results_url(
+                query,
+                self._locale.get("hl") or self.inner.hl,
+                self._locale.get("gl") or self.inner.gl,
+                start,
+                getattr(self.inner, "params", None),
+            )
         if not self._cookie:
             self._cookie = self.inner.google_cookies()
         mark = time.monotonic()
@@ -649,7 +652,7 @@ class HybridSession:
         self._last_source = "http"
         self._last = (query, page, html)
         return Fetched(
-            url=page_url if next_link else str(response.url),
+            url=results_from(next_link, start) if next_link else str(response.url),
             status=response.status_code,
             html=html,
             timings={"http": load},
